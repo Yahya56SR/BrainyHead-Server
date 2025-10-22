@@ -20,7 +20,7 @@ PROJECT SPECS:
       "blink:delay\\n",
     ],
     "speed_values": ["slow", "medium", "fast"],
-    "notes": "Always use slow/medium/fast for speed, and strictly use normal/angry/glee/happy/sad/worried/focused/annoyed/surprised/skeptic/frustrated/unimpressed/sleepy/suspicious/squint/furious/scared/awe for emotions. And be sure to use show skill for each action"
+    "notes": "Always use slow/medium/fast for speed, and strictly use angry/glee/happy/sad/worried/focused/annoyed/surprised/skeptic/frustrated/unimpressed/sleepy/suspicious/squint/furious/scared/awe for emotions. And be sure to use show skill for each action."
   },
   "Limitations": [
     {"motor_speeds": ["slow", "medium", "fast"]},
@@ -30,7 +30,6 @@ PROJECT SPECS:
       "look_around": "Use neckXY between 30-150 for looking around",
     }},
     "emo": [
-      "normal",
       "angry",
       "glee",
       "happy",
