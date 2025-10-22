@@ -11,6 +11,7 @@
 # +--------------------------------------------------------------------+
 
 import base64
+import binascii
 import json
 import asyncio
 import os
@@ -40,9 +41,6 @@ with open("prompts/motor_mapping.json", "r") as f:
 
 # Initialize the text-to-speech engine
 engine = pyttsx3.init()
-
-# Initialize the speech recognition engine
-recognizer = sr.Recognizer()
 
 # Initialize FastAPI app
 app = FastAPI()
@@ -103,24 +101,28 @@ def generate_machina_script(base64_image, user_input=""):
     chat_completion = client.chat.completions.create(
         messages=[
             {
+                "role": "system",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": machina_template + "\n" + project_specs + "\n",
+                    }
+                ],
+            },
+            {
                 "role": "user",
                 "content": [
                     # pass the txt files to the prompt
                     {
                         "type": "text",
-                        "text": machina_template
-                        + "\n"
-                        + project_specs
-                        + "\n"
-                        + "USER INPUT: "
-                        + user_input,
+                        "text": "USER INPUT: " + user_input.lower().strip(),
                     },
                     {
                         "type": "image_url",
                         "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"},
-                    }
+                    },
                 ],
-            }
+            },
         ],
         model="meta-llama/llama-4-scout-17b-16e-instruct",
         response_format={"type": "json_object"},
@@ -326,28 +328,57 @@ def parse_commands_from_script(script):
 def recognize_speech_from_audio(audio_base64):
     """Recognizes speech from base64-encoded audio data."""
     try:
-        audio_data = base64.b64decode(audio_base64)
-        with sr.AudioFile(io.BytesIO(audio_data)) as source:
-            # Adjust for ambient noise and record
-            recognizer.adjust_for_ambient_noise(source)
-            audio = recognizer.record(source)
+        # Decode base64 to bytes
+        audio_bytes = base64.b64decode(audio_base64)
+    
+        # Use pydub to normalize to WAV 16k mono for best compatibility/latency.
+        # pydub accepts file-like objects via BytesIO.
+        audio_io = io.BytesIO(audio_bytes)
+        try:
+            audio_seg = AudioSegment.from_file(audio_io)
+        except Exception:
+            # If pydub can't detect format, try forcing wav
+            audio_io.seek(0)
+            audio_seg = AudioSegment.from_wav(audio_io)
+    
+        # Convert to 16k mono WAV
+        # Convert to 16 kHz, mono, 16-bit (suitable for FLAC)
+        audio_seg = audio_seg.set_frame_rate(16000).set_channels(1).set_sample_width(2)
+    
+        # Write to temp file
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".flac") as tmp:
+            temp_path = tmp.name
+            audio_seg.export(temp_path, format="flac")
 
-        # Use recognize_google with language parameter for better accuracy
-        text = recognizer.recognize_assemblyai(
-            audio, api_token=os.getenv("ASSEMBLYAI_API_KEY")
-        )
-        print(f"Recognized speech: {text}")
-        return str(text)
-    except sr.UnknownValueError:
-        print("Speech recognition could not understand audio")
-        return ""
-    except sr.RequestError as e:
-        print(f"Could not request results from Google Speech Recognition service: {e}")
+        # Call Groq API with an open file object (recommended pattern in docs)
+        client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+        with open(temp_path, "rb") as f:
+            transcription = client.audio.transcriptions.create(
+                file=f,  # file-like object
+                model="whisper-large-v3-turbo",
+                response_format="verbose_json",  # use verbose_json to get timestamps/metadata
+                timestamp_granularities=["word", "segment"],
+                temperature=0.0,
+            )
+    
+        # transcription can be an object; try to access text safely
+        # If it's an object with a 'text' attribute or key, use it.
+        text = transcription.text
+    
+        return text
+    except (binascii.Error, ValueError):
+        print("Invalid base64 audio data")
         return ""
     except Exception as e:
-        print(f"Error recognizing speech: {e}")
+        print(f"Error recognizing speech via Groq: {e}")
         return ""
-
+    finally:
+        # Clean up temp file if it exists
+        try:
+            if "temp_path" in locals() and os.path.exists(temp_path):
+                os.remove(temp_path)
+        except Exception:
+            pass
 
 # ══════════════
 

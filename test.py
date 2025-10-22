@@ -16,7 +16,7 @@ except pyserial.SerialException:
     _SERIAL_AVAILABLE = False
 
 async def test_websocket():
-    uri = "ws://openport.io:42761/ws/brain"
+    uri = "wss://curiously-assured-eft.ngrok-free.app/ws/brain"
     async with websockets.connect(uri) as websocket:
         # Load and encode test.png
         with open("test.jpg", "rb") as f:
