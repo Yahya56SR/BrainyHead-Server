@@ -13,12 +13,10 @@
 import base64
 import binascii
 import json
-import asyncio
 import os
 from typing import Dict, Any
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from groq import Groq
-import cv2
 import time
 import pyttsx3
 import speech_recognition as sr
