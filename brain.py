@@ -10,32 +10,94 @@
 # |  as well as to come up with something totally different.           |
 # +--------------------------------------------------------------------+
 
+import logging
+import logging.config
 import base64
 import binascii
 import json
 import os
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from groq import Groq
 import time
 import pyttsx3
-import speech_recognition as sr
 import io
 from dotenv import load_dotenv
 import uvicorn
 from pydub import AudioSegment
 from pydub import AudioSegment as _AudioSegment
 import tempfile
-import requests
+
+# Constants for audio processing
+SAMPLE_RATE_ORIGINAL = 8000  # Original sample rate from ESP32
+SAMPLE_RATE_TARGET = 16000  # Target sample rate for Whisper
+SAMPLE_WIDTH = 2  # 16-bit audio
+CHANNELS = 1  # Mono audio
+
+logging.config.dictConfig(
+    {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {
+            "default": {
+                "()": "uvicorn.logging.DefaultFormatter",
+                "fmt": "%(levelprefix)s %(message)s",
+                "use_colors": True,
+            },
+            "access": {
+                "()": "uvicorn.logging.AccessFormatter",
+                "fmt": '%(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',
+            },
+        },
+        "handlers": {
+            "default": {
+                "class": "logging.StreamHandler",
+                "formatter": "default",
+                "stream": "ext://sys.stderr",
+            },
+            "access": {
+                "class": "logging.StreamHandler",
+                "formatter": "access",
+                "stream": "ext://sys.stderr",
+            },
+        },
+        "loggers": {
+            "uvicorn": {
+                "level": "INFO",
+                "handlers": ["default"],
+                "propagate": False,
+            },
+            "uvicorn.access": {
+                "level": "INFO",
+                "handlers": ["access"],
+                "propagate": False,
+            },
+            "Brainy": {
+                "level": "INFO",
+                "handlers": ["default"],
+                "propagate": True,
+            },
+        },
+        "root": {
+            "level": "INFO",
+            "handlers": ["default"],
+        },
+    }
+)
+
+logger = logging.getLogger("Brainy")
+logger.setLevel(logging.INFO)
+
 
 # Load environment variables from .env file
 load_dotenv()
 
 # ╔════════════════ Initialize important code parts ═════════════════╗
-# Mapping of motor names to their corresponding Arduino pins
+# Mapping of motor names to their corresponding ESP32 pins
 with open("prompts/motor_mapping.json", "r") as f:
     motor_mapping_data = json.load(f)
     motor_mapping = motor_mapping_data.get("motor_mapping", {})
+    motors = list(dict(motor_mapping).keys())
 
 # Initialize the text-to-speech engine
 engine = pyttsx3.init()
@@ -47,40 +109,8 @@ app = FastAPI()
 
 
 # ╔═════════════════ Defining functions to be used ═════════════════╗
-# def capture_image(image_filename="image.jpg"):
-#     """Captures an image using the default camera and saves it to the specified filename."""
-#     cap = cv2.VideoCapture(
-#         0
-#     )  # '0' is usually the default value for the default camera.
-#     if not cap.isOpened():
-#         raise IOError("Cannot open webcam")
-#     ret, frame = cap.read()  # Capture a single frame
-#     if ret:
-#         cv2.imwrite(image_filename, frame)  # Save the captured frame to disk
-#         print("Image captured and saved as", image_filename)
-#     else:
-#         print("Failed to capture image")
-#     cap.release()  # Release the camera
-
-
-# def encode_image_to_base64(path):
-#     """Encodes an image file to base64 format."""
-#     try:
-#         # Clean the path by removing quotes if present
-#         clean_path = path.strip("'\"")
-#         with open(clean_path, "rb") as image_file:
-#             return base64.b64encode(image_file.read()).decode("utf-8")
-#     except FileNotFoundError:
-#         print(f"Image file not found: {path}")
-#         return None
-#     except Exception as e:
-#         print(f"Error reading the image: {e}")
-#         return None
-
-
-# Function to generate MachinaScript using Groq Llama 3.2 model
 def generate_machina_script(base64_image, user_input=""):
-    print("Generating MachinaScript actions based on what the robot sees...")
+    logger.info("Generating MachinaScript actions based on what the robot sees...")
     client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
     try:
@@ -93,140 +123,50 @@ def generate_machina_script(base64_image, user_input=""):
             project_specs = file.read()
 
     except FileNotFoundError as e:
-        print(f"Error opening the file: {e}")
-        return
+        logger.error(f"Error opening the file: {e}")
+        return None
 
-    chat_completion = client.chat.completions.create(
-        messages=[
-            {
-                "role": "system",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": machina_template + "\n" + project_specs + "\n",
-                    }
-                ],
-            },
-            {
-                "role": "user",
-                "content": [
-                    # pass the txt files to the prompt
-                    {
-                        "type": "text",
-                        "text": "USER INPUT: " + user_input.lower().strip(),
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"},
-                    },
-                ],
-            },
-        ],
-        model="meta-llama/llama-4-scout-17b-16e-instruct",
-        response_format={"type": "json_object"},
-    )
-    print("MachinaScript generated:", chat_completion.choices[0].message.content)
-    return str(chat_completion.choices[0].message.content)
-
-
-# Parse and execute MachinaScript
-# def execute_machina_script(script):
-#     """Parses the MachinaScript and executes the actions by sending commands to Arduino."""
-#     try:
-#         actions = json.loads(script)["Machina_Actions"]
-#         for action_key, action in actions.items():
-#             # Check if action is a dictionary
-#             if not isinstance(action, dict):
-#                 print(f"Unexpected action format: {action}")
-#                 continue
-
-#             # Check for 'movements' key and that it is a dictionary
-#             if "movements" in action and isinstance(action["movements"], dict):
-#                 execute_movements(action["movements"])
-#             else:
-#                 print(f"No valid movements found in action {action_key}.")
-
-#             # Check for 'useSkills' key and that it is a dictionary
-#             if "useSkills" in action and isinstance(action["useSkills"], dict):
-#                 execute_skills(action["useSkills"])
-#             else:
-#                 print(f"No valid skills found in action {action_key}.")
-
-#     except json.JSONDecodeError as e:
-#         print(f"Error parsing MachinaScript JSON: {e}")
-#     except KeyError as e:
-#         print(f"Missing expected key in MachinaScript: {e}")
-#     except TypeError as e:
-#         print(f"Type error while executing MachinaScript: {e}")
-
-
-# def execute_movements(movements):
-#     """Generates and sends the movement commands to the Arduino."""
-#     if not isinstance(movements, dict):
-#         print(f"Unexpected movements format: {movements}")
-#         return
-
-#     for movement_key, movement in movements.items():
-#         if not isinstance(movement, dict):
-#             print(f"Unexpected movement format: {movement}")
-#             continue
-
-#         for motor_name, details in movement.items():
-#             # Normalize details if it's not already a dictionary
-#             if isinstance(details, int):
-#                 # Assume it's a position; set a default speed
-#                 details = {"position": details, "speed": "medium"}
-#             elif isinstance(details, str):
-#                 # Assume it's a speed command without position, set a default position
-#                 details = {"position": 90, "speed": details}
-#             elif not isinstance(details, dict):
-#                 print(f"Invalid motor details format: {details}")
-#                 continue
-
-#             if motor_name in motor_mapping:
-#                 pin = motor_mapping[motor_name]
-#                 try:
-#                     # Validate details before accessing keys
-#                     position = details.get("position", None)
-#                     speed = details.get("speed", "medium")
-#                     if isinstance(position, int) and isinstance(speed, str):
-#                         command = f"{pin},{position},{speed}\n"
-#                         print("Executing: ", command)
-#                         send_to_arduino(command)
-#                         time.sleep(1)  # Adjust as needed for movement duration
-#                     else:
-#                         print(f"Invalid data types in details: {details}")
-#                 except KeyError as e:
-#                     print(f"Missing key in movement details: {e}")
-
-
-# ==== Skills ====
-# def execute_skills(skills_dict):
-#     """Executes the defined skills based on the MachinaScript output."""
-#     for skill_key, skill_info in skills_dict.items():
-#         if skill_key == "photograph":
-#             take_picture()
-#         elif skill_key == "blink_led":
-#             print("Blinking LED (skill not implemented).")
-#         elif skill_key == "say":
-#             text = skill_info.get("parameters", {}).get("text", "No text provided.")
-#             print(f"Executing: Saying '{text}'")
-#             say(text)
-
-
-# def take_picture():
-#     """Simulates taking a picture."""
-#     print("Taking a picture with the webcam and...")
-
-
-# def say(text):
-#     """Speaks the given text using text-to-speech."""
-#     engine.say(text)
-#     engine.runAndWait()
+    try:
+        chat_completion = client.chat.completions.create(
+            messages=[
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": machina_template + "\n" + project_specs + "\n",
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        # pass the txt files to the prompt
+                        {
+                            "type": "text",
+                            "text": "USER INPUT: " + user_input.lower().strip(),
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{base64_image}"
+                            },
+                        },
+                    ],
+                },
+            ],
+            model="meta-llama/llama-4-scout-17b-16e-instruct",
+            response_format={"type": "json_object"},
+        )
+        logger.info("MachinaScript generated successfully")
+        return str(chat_completion.choices[0].message.content)
+    except Exception as e:
+        logger.error(f"Error generating MachinaScript: {e}")
+        return None
 
 
 def parse_commands_from_script(script):
-    """Parses commands from MachinaScript and returns them in Arduino command format."""
+    """Parses commands from MachinaScript and returns them in ESP32 command format."""
     try:
         # Parse the JSON script
         script_data = json.loads(script)
@@ -238,7 +178,7 @@ def parse_commands_from_script(script):
         actions = script_data["Machina_Actions"]
         commands = []
 
-        # Parse movements and skills into Arduino command strings
+        # Parse movements and skills into ESP32 command strings
         for action_key, action in actions.items():
             if not isinstance(action, dict):
                 continue
@@ -248,7 +188,7 @@ def parse_commands_from_script(script):
                 for movement_key, movement in action["movements"].items():
                     if isinstance(movement, dict):
                         for motor_name, details in movement.items():
-                            if motor_name in motor_mapping:
+                            if motor_name in motors:
                                 # Normalize details format
                                 if isinstance(details, int):
                                     details = {"position": details, "speed": "medium"}
@@ -262,8 +202,9 @@ def parse_commands_from_script(script):
                                     if isinstance(position, int) and isinstance(
                                         speed, str
                                     ):
-                                        pin = motor_mapping[motor_name]
-                                        command = f"move:{pin},{position},{speed},{delay}\\n"
+                                        command = (
+                                            f"move:{motor_name},{position},{speed},{delay}\\n"
+                                        )
                                         commands.append(command)
 
             # Parse skills into skill commands
@@ -278,121 +219,139 @@ def parse_commands_from_script(script):
 
                     if actual_skill == "say":
                         text = parameters.get("text", "")
-                        lang = parameters.get("lang", "en")
                         delay = parameters.get("delay", "500")
                         if text:  # Only process if there's text to say
-                            tts_url = f"http://translate.google.com/translate_tts?ie=UTF-8&q={text}&tl={lang}&client=tw-ob"
-                            response = requests.get(tts_url, headers={"User-Agent": "Mozilla/5.0"})
-                            if response.status_code == 200:
-                                with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as temp_audio_file:
-                                    temp_audio_file.write(response.content)
-                                    temp_audio_path = temp_audio_file.name
+                            with tempfile.NamedTemporaryFile(
+                                delete=False, suffix=".wav"
+                            ) as temp_audio_file:
+                                temp_audio_path = temp_audio_file.name
 
-                                audio = AudioSegment.from_mp3(temp_audio_path)
-                                audio = audio.set_frame_rate(8000).set_channels(1).set_sample_width(1)
-                                audio_bytes = audio.raw_data
-                                audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                            engine.save_to_file(text, temp_audio_path)
+                            engine.runAndWait()
 
-                                command = f'say:{audio_b64},{delay}\\n'
-                                commands.append(command)
+                            audio = AudioSegment.from_wav(temp_audio_path)
+                            audio = (
+                                audio.set_frame_rate(8000)
+                                .set_channels(1)
+                                .set_sample_width(1)
+                            )
+                            audio_bytes = audio.raw_data
+                            audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
 
-                                os.remove(temp_audio_path)  # Clean up temporary file
+                            command = f"say:{audio_b64},{delay}\\n"
+                            commands.append(command)
+
+                            os.remove(temp_audio_path)  # Clean up temporary file
                     elif actual_skill == "show":
                         emo = parameters.get("emo", "normal")
                         delay = parameters.get("delay", "500")
-                        command = f'show:{emo},{delay}\\n'
+                        command = f"show:{emo},{delay}\\n"
                         commands.append(command)
                     elif actual_skill == "look":
                         x = parameters.get("x", "0.0")
                         y = parameters.get("y", "0.0")
                         delay = parameters.get("delay", "500")
-                        command = f'look:{x},{y},{delay}\\n'
+                        command = f"look:{x},{y},{delay}\\n"
                         commands.append(command)
                     elif actual_skill == "blink":
                         delay = parameters.get("delay", "500")
-                        command = f'blink,{delay}\\n'
+                        command = f"blink,{delay}\\n"
                         commands.append(command)
 
         return {"commands": commands, "script": script_data}
 
     except json.JSONDecodeError as e:
-        print(f"Error parsing MachinaScript JSON: {e}")
+        logger.error(f"Error parsing MachinaScript JSON: {e}")
         return {"commands": [], "script": {"error": str(e)}}
     except Exception as e:
-        print(f"Error parsing commands: {e}")
+        logger.error(f"Error parsing commands: {e}")
         return {"commands": [], "script": {"error": str(e)}}
 
 
-def recognize_speech_from_audio(audio_base64):
-    """Recognizes speech from base64-encoded audio data."""
+def recognize_speech_from_audio(audio_base64: str) -> Optional[str]:
+    """
+    Recognizes speech from base64-encoded raw PCM audio data.
+
+    Args:
+        audio_base64 (str): Base64-encoded raw PCM audio data.
+
+    Returns:
+        Optional[str]: The recognized text if successful, None otherwise.
+
+    Raises:
+        ValueError: If audio_base64 is empty or invalid.
+    """
+    if not audio_base64:
+        logger.warning("No audio data provided")
+        return None
+
+    # Validate base64
+    try:
+        base64.b64decode(audio_base64)
+    except binascii.Error:
+        logger.error("Invalid base64 audio data")
+        return None
+
     try:
         # Decode base64 to bytes
         audio_bytes = base64.b64decode(audio_base64)
-    
-        # Use pydub to normalize to WAV 16k mono for best compatibility/latency.
-        # pydub accepts file-like objects via BytesIO.
-        audio_io = io.BytesIO(audio_bytes)
-        try:
-            audio_seg = AudioSegment.from_file(audio_io)
-        except Exception:
-            # If pydub can't detect format, try forcing wav
-            audio_io.seek(0)
-            audio_seg = AudioSegment.from_wav(audio_io)
-    
-        # Convert to 16k mono WAV
-        # Convert to 16 kHz, mono, 16-bit (suitable for FLAC)
-        audio_seg = audio_seg.set_frame_rate(16000).set_channels(1).set_sample_width(2)
-    
-        # Write to temp file
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".flac") as tmp:
-            temp_path = tmp.name
-            audio_seg.export(temp_path, format="flac")
+        if not audio_bytes:
+            logger.warning("Decoded audio bytes are empty")
+            return None
 
-        # Call Groq API with an open file object (recommended pattern in docs)
+        # Create AudioSegment from raw PCM data using in-memory buffer
+        audio_buffer = io.BytesIO(audio_bytes)
+        audio_seg = AudioSegment.from_raw(
+            audio_buffer,
+            sample_width=SAMPLE_WIDTH,
+            frame_rate=SAMPLE_RATE_ORIGINAL,
+            channels=CHANNELS,
+        )
+
+        # Convert to target sample rate for better Whisper compatibility
+        audio_seg = (
+            audio_seg.set_frame_rate(SAMPLE_RATE_TARGET)
+            .set_channels(CHANNELS)
+            .set_sample_width(SAMPLE_WIDTH)
+        )
+
+        # Export to a temporary WAV file
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav_file:
+            audio_seg.export(temp_wav_file.name, format="wav")
+            temp_wav_path = temp_wav_file.name
+
+        # Call Groq API for transcription using the temporary file
         client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-        with open(temp_path, "rb") as f:
+        with open(temp_wav_path, "rb") as wav_file:
             transcription = client.audio.transcriptions.create(
-                file=f,  # file-like object
+                file=wav_file,
                 model="whisper-large-v3-turbo",
-                response_format="verbose_json",  # use verbose_json to get timestamps/metadata
+                response_format="verbose_json",
                 timestamp_granularities=["word", "segment"],
                 temperature=0.0,
             )
-    
-        # transcription can be an object; try to access text safely
-        # If it's an object with a 'text' attribute or key, use it.
-        text = transcription.text
-    
+
+        # Clean up the temporary file
+        os.remove(temp_wav_path)
+
+        # Extract text from transcription
+        text = getattr(transcription, "text", str(transcription))
+        logger.info(f"Recognized speech: {text}")
         return text
-    except (binascii.Error, ValueError):
-        print("Invalid base64 audio data")
-        return ""
+
+    except binascii.Error as e:
+        logger.error(f"Invalid base64 audio data: {e}")
+        return None
     except Exception as e:
-        print(f"Error recognizing speech via Groq: {e}")
-        return ""
-    finally:
-        # Clean up temp file if it exists
-        try:
-            if "temp_path" in locals() and os.path.exists(temp_path):
-                os.remove(temp_path)
-        except Exception:
-            pass
-
-# ══════════════
-
-
-# Main function to process an image and generate MachinaScript
-# def process_image(path):
-#     base64_image = encode_image_to_base64(path)
-#     machina_script = generate_machina_script(base64_image)
-#     return machina_script
+        logger.error(f"Error recognizing speech via Groq: {e}")
+        return None
 
 
 # ╔═════════════════ WebSocket endpoint ═════════════════╗
 @app.websocket("/ws/brain")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    print("WebSocket client connected")
+    logger.info("WebSocket client connected")
 
     try:
         while True:
@@ -409,11 +368,24 @@ async def websocket_endpoint(websocket: WebSocket):
                 )
                 continue
 
-            print("Processing audio and image data...")
+            # Validate image base64
+            try:
+                base64.b64decode(image_base64)
+            except binascii.Error:
+                await websocket.send_json(
+                    {"error": "Invalid base64 image data", "commands": [], "script": {}}
+                )
+                continue
+
+            logger.info("Processing audio and image data...")
 
             try:
                 # Recognize speech from audio if provided
-                user_input = recognize_speech_from_audio(audio_base64) if audio_base64 else ""
+                user_input = (
+                    recognize_speech_from_audio(audio_base64) or ""
+                    if audio_base64
+                    else ""
+                )
 
                 # Generate MachinaScript using image data
                 machina_script = generate_machina_script(image_base64, user_input)
@@ -428,18 +400,17 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                     continue
 
-                # Clean the MachinaScript string
-                cleaned_machina_script = machina_script.replace("\n", "").replace(
-                    "\\", ""
-                )
-
                 # Parse commands from the script
-                result = parse_commands_from_script(cleaned_machina_script)
+                result = parse_commands_from_script(machina_script)
 
                 # Send response back to client
                 await websocket.send_json(result)
-                print(f"Sent {len(result['commands'])} commands to client")
-                print("Full commands:", result["commands"])
+                logger.info(f"Sent {len(result['commands'])} commands to client")
+                formatted_commands = [
+                    f"say: [b64 length: {len(cmd.split(':', 1)[1].split(',')[0])}]" if cmd.startswith("say:") else cmd
+                    for cmd in result['commands']
+                ]
+                logger.info(f"Full commands: {formatted_commands}")
 
             except Exception as e:
                 error_response = {
@@ -448,35 +419,34 @@ async def websocket_endpoint(websocket: WebSocket):
                     "script": {},
                 }
                 await websocket.send_json(error_response)
-                print(f"Error processing WebSocket data: {e}")
+                logger.error(f"Error processing WebSocket data: {e}")
 
     except WebSocketDisconnect:
-        print("WebSocket client disconnected")
+        logger.info("WebSocket client disconnected")
     except Exception as e:
-        print(f"WebSocket error: {e}")
+        logger.error(f"WebSocket error: {e}")
 
 
 # ╚══════════════════════════════════════════════════════╝
 
 # ╔═════════════════ Main execution ═════════════════╗
 if __name__ == "__main__":
-    print(
-        r"""
-  _ _ _                           ()
- ' ) ) )         /                /\                _/_
-  / / / __.  _. /_  o ____  __.  /  )  _. __  o _   /
- / ' (_(_/|_(__/ /_<_/ / <_(_/|_/__/__(__/ (_<_/_)_<__
-                                              /
-                                             '
-MachinaScript for Robots v0.3 - WebSocket Server Mode
-Apache License 2024 - Made by Babycommando.
-      """
+    logger.info(
+        r""" _ _ _                           ()
+          ' ) ) )         /                /\                _/_
+           / / / __.  _. /_  o ____  __.  /  )  _. __  o _   /
+          / ' (_(_/|_(__/ /_<_/ / <_(_/|_/__/__(__/ (_<_/_)_<__
+                                                       /
+                                                      '
+         MachinaScript for Robots v0.3 - WebSocket Server Mode
+         Apache License 2024 - Made by Babycommando.
+       """
     )
 
-    print("Starting BrainyHead WebSocket Server...")
-    print("WebSocket endpoint: ws://localhost:8000/ws/brain")
-    print("Send POST data with 'audio' and 'video' base64 fields")
+    logger.info("Starting BrainyHead WebSocket Server...")
+    logger.info("WebSocket endpoint: ws://localhost:8000/ws/brain")
+    logger.info("Send POST data with 'audio' and 'video' base64 fields")
 
-    uvicorn.run("brain:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("brain:app", host="0.0.0.0", port=8000, reload=False)
 
 # ╚═══════════════════════════════════════════════════╝

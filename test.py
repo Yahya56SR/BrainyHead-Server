@@ -26,10 +26,14 @@ async def test_websocket():
         engine = pyttsx3.init(driverName='nsss' if sys.platform == 'darwin' else 'sapi5' if sys.platform == 'win32' else 'espeak')
         engine.save_to_file("Hello robot! Interact with the world.", "test.wav")
         engine.runAndWait()
-        # Convert WAV to PCM 16-bit mono 16kHz
+        # Convert WAV to PCM 16-bit mono 16kHz with proper WAV headers
         audio = AudioSegment.from_wav("test.wav")
         audio = audio.set_frame_rate(16000).set_channels(1).set_sample_width(2)
-        audio_bytes = audio.raw_data
+        # Export to WAV format with headers (not raw PCM)
+        audio.export("test_converted.wav", format="wav")
+        # Read the properly formatted WAV file
+        with open("test_converted.wav", "rb") as f:
+            audio_bytes = f.read()
         audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
 
         # Send data
