@@ -217,11 +217,12 @@ def parse_commands_from_script(script):
 
                     if actual_skill == "say":
                         text = parameters.get("text", "")
+                        lang = parameters.get("lang", "en")
                         delay = parameters.get("delay", "500")
                         text_cmd = f"say:{text},{delay}\\n"
                         previous_commands.append(text_cmd)
                         if text:  # Only process if there's text to say
-                            audio_b64 = generate_speech_audio_base64(text)
+                            audio_b64 = generate_speech_audio_base64(text, lang)
 
                             command = f"say:{audio_b64},{delay}\\n"
                             commands.append(command)
@@ -334,13 +335,13 @@ def recognize_speech_from_audio(audio_base64: str) -> Optional[str]:
         return None
 
 
-def generate_speech_audio_base64(text: str) -> Optional[str]:
+def generate_speech_audio_base64(text: str, lang: str) -> Optional[str]:
     """Generates speech audio from text and returns it as base64-encoded string."""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as temp_audio_file:
             temp_audio_path = temp_audio_file.name
 
-        tts = gTTS(text=text, lang="en")
+        tts = gTTS(text=text, lang=lang)
         tts.save(temp_audio_path)
 
         audio = AudioSegment.from_wav(temp_audio_path)

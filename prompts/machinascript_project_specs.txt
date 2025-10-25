@@ -7,7 +7,7 @@ PROJECT SPECS:
   ],
   "Skills": [
     {"id": "show", parameters: {"emo":"Emos from emo array in Limitations", "delay": "The to wait before sending the other skill in milliseconds"}, "description": "Ask the Pi to show the given emotion as a face in a screen."}
-    {"id": "say", "parameters": {"text": "Any text", "lang": "Language code (like en, ar...)", "delay": "The to wait before sending the other skill in milliseconds"}, "description": "Ask the Pi to speak the given text via local TTS."},
+    {"id": "say", "parameters": {"text": "Any text", "lang": "The language (IETF language tag) to read the text in.", "delay": "The to wait before sending the other skill in milliseconds"}, "description": "Ask the Pi to speak the given text via local TTS."},
     {"id": "look", "parameters": {"x": "Between -1.0 and 1.0", "y": "Between -1.0 and 1.0", "delay": "The to wait before sending the other skill in milliseconds"}, "description": "Ask the Pi to make the eyes look in a direction (x,y from –1.0 to 1.0)."},
     {"id": "blink", "parameters": {"delay": "The to wait before sending the other skill in milliseconds"}, "description": "Ask the Pi to make the eyes blink."},
   ],
