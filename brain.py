@@ -20,7 +20,7 @@ from typing import Dict, Any, Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from groq import Groq
 import time
-import pyttsx3
+from gtts import gTTS
 import io
 from dotenv import load_dotenv
 import uvicorn
@@ -99,12 +99,11 @@ with open("prompts/motor_mapping.json", "r") as f:
     motor_mapping = motor_mapping_data.get("motor_mapping", {})
     motors = list(dict(motor_mapping).keys())
 
-# Initialize the text-to-speech engine
-engine = pyttsx3.init()
 
 # Initialize FastAPI app
 app = FastAPI()
 
+previous_commands = []
 # ╚═════════════════════════════════════════════════════════════════╝
 
 
@@ -127,33 +126,31 @@ def generate_machina_script(base64_image, user_input=""):
         return None
 
     try:
+        # Prepare previous commands as a single string (one per line)
+        prev_commands_text = ""
+        if previous_commands:
+            prev_commands_text = "\n".join(previous_commands)
+
+        # Build system and user prompts as plain strings for the Groq chat API
+        system_prompt = (
+            machina_template
+            + "\n\n"
+            + project_specs
+            + "\n\nPREVIOUS COMMANDS:\n"
+            + prev_commands_text
+        )
+
+        user_prompt = (
+            "USER INPUT: "
+            + user_input
+            + "\n\nIMAGE_URL: data:image/jpeg;base64,"
+            + base64_image
+        )
+
         chat_completion = client.chat.completions.create(
             messages=[
-                {
-                    "role": "system",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": machina_template + "\n" + project_specs + "\n",
-                        }
-                    ],
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        # pass the txt files to the prompt
-                        {
-                            "type": "text",
-                            "text": "USER INPUT: " + user_input.lower().strip(),
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{base64_image}"
-                            },
-                        },
-                    ],
-                },
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
             ],
             model="meta-llama/llama-4-scout-17b-16e-instruct",
             response_format={"type": "json_object"},
@@ -205,6 +202,7 @@ def parse_commands_from_script(script):
                                         command = (
                                             f"move:{motor_name},{position},{speed},{delay}\\n"
                                         )
+                                        previous_commands.append(command)
                                         commands.append(command)
 
             # Parse skills into skill commands
@@ -220,42 +218,31 @@ def parse_commands_from_script(script):
                     if actual_skill == "say":
                         text = parameters.get("text", "")
                         delay = parameters.get("delay", "500")
+                        text_cmd = f"say:{text},{delay}\\n"
+                        previous_commands.append(text_cmd)
                         if text:  # Only process if there's text to say
-                            with tempfile.NamedTemporaryFile(
-                                delete=False, suffix=".wav"
-                            ) as temp_audio_file:
-                                temp_audio_path = temp_audio_file.name
-
-                            engine.save_to_file(text, temp_audio_path)
-                            engine.runAndWait()
-
-                            audio = AudioSegment.from_wav(temp_audio_path)
-                            audio = (
-                                audio.set_frame_rate(8000)
-                                .set_channels(1)
-                                .set_sample_width(1)
-                            )
-                            audio_bytes = audio.raw_data
-                            audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                            audio_b64 = generate_speech_audio_base64(text)
 
                             command = f"say:{audio_b64},{delay}\\n"
                             commands.append(command)
 
-                            os.remove(temp_audio_path)  # Clean up temporary file
                     elif actual_skill == "show":
                         emo = parameters.get("emo", "normal")
                         delay = parameters.get("delay", "500")
                         command = f"show:{emo},{delay}\\n"
+                        previous_commands.append(command)
                         commands.append(command)
                     elif actual_skill == "look":
                         x = parameters.get("x", "0.0")
                         y = parameters.get("y", "0.0")
                         delay = parameters.get("delay", "500")
                         command = f"look:{x},{y},{delay}\\n"
+                        previous_commands.append(command)
                         commands.append(command)
                     elif actual_skill == "blink":
                         delay = parameters.get("delay", "500")
                         command = f"blink,{delay}\\n"
+                        previous_commands.append(command)
                         commands.append(command)
 
         return {"commands": commands, "script": script_data}
@@ -346,6 +333,29 @@ def recognize_speech_from_audio(audio_base64: str) -> Optional[str]:
         logger.error(f"Error recognizing speech via Groq: {e}")
         return None
 
+
+def generate_speech_audio_base64(text: str) -> Optional[str]:
+    """Generates speech audio from text and returns it as base64-encoded string."""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as temp_audio_file:
+            temp_audio_path = temp_audio_file.name
+
+        tts = gTTS(text=text, lang="en")
+        tts.save(temp_audio_path)
+
+        audio = AudioSegment.from_wav(temp_audio_path)
+        audio = (
+            audio.set_frame_rate(8000).set_channels(1).set_sample_width(1)
+        )  # 8kHz, mono, 8-bit
+        audio_bytes = audio.raw_data
+        audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
+
+        os.remove(temp_audio_path)  # Clean up temporary file
+        return audio_b64
+
+    except Exception as e:
+        logger.error(f"Error generating speech audio: {e}")
+        return None
 
 # ╔═════════════════ WebSocket endpoint ═════════════════╗
 @app.websocket("/ws/brain")

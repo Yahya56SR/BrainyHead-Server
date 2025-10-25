@@ -9,3 +9,4 @@ websockets
 pydub
 requests
 openai
+gTTS
